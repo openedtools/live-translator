@@ -359,8 +359,10 @@ function modeTarget(){ return S.mode === 'ba' ? 'uk' : 'en'; }
 var S = {
   mode:'ab', langA:DEFAULT_LANG_A, langB:DEFAULT_LANG_B,
   running:false, demo:false, stopping:false, fatal:false,
-  ws:null, ready:false, queue:[], reconnects:0, everOpened:false, triedLegacy:false,
-  authMode: store.get('authMode', 'protocol'),
+  ws:null, ready:false, queue:[], reconnects:0, everOpened:false,
+  // Soniox only accepts the key in the connection itself from Jan 15, 2027, so an
+  // older saved choice of 'message' is ignored.
+  authMode: 'protocol',
   stream:null, ctx:null, src:null, node:null,
   t0:0, timerId:0, wake:null, stopResolve:null, lastChunk:0, noAudio:false
 };
@@ -603,13 +605,13 @@ function buildConfig(){
   }
   return cfg;
 }
-function openSocket(mode, key){
-  return mode === 'protocol' ? new WebSocket(WS_URL, ['soniox-api-key', key]) : new WebSocket(WS_URL);
+function openSocket(key){
+  return new WebSocket(WS_URL, ['soniox-api-key', key]);
 }
 function connectWS(mode){
-  mode = mode || S.authMode;
+  mode = 'protocol';
   var key = getKey(), ws;
-  try{ ws = openSocket(mode, key); }
+  try{ ws = openSocket(key); }
   catch(e){ fail('Could not open the connection: ' + e.message); return; }
   ws.binaryType = 'arraybuffer';
   S.ws = ws; S.ready = false;
@@ -619,10 +621,8 @@ function connectWS(mode){
     if (ws !== S.ws) return;
     opened = true; S.everOpened = true;
     var cfg = buildConfig();
-    if (mode === 'message') cfg.api_key = key;
     ws.send(JSON.stringify(cfg));
     S.ready = true; flushQueue();
-    if (S.authMode !== mode){ S.authMode = mode; store.set('authMode', mode); }
     setStatus('live', 'Live');
   };
   ws.onmessage = function(ev){
@@ -641,7 +641,6 @@ function onClosed(opened, mode){
   if (S.stopping){ if (S.stopResolve) S.stopResolve(); return; }
   if (!S.running || S.fatal) return;
   if (!opened && !S.everOpened){
-    if (mode === 'protocol' && !S.triedLegacy){ S.triedLegacy = true; connectWS('message'); return; }
     fail('Could not connect to Soniox. Open Settings and press Check connection: it explains what went wrong. Usual causes are a VPN or firewall blocking stt-rt.soniox.com, no internet, or opening a saved file instead of the web address.');
     return;
   }
@@ -685,7 +684,7 @@ async function start(){
     store.set('ack', '1');
   }
   S.running = true; S.stopping = false; S.fatal = false; S.demo = false; S.noAudio = false;
-  S.queue = []; S.reconnects = 0; S.everOpened = false; S.triedLegacy = false;
+  S.queue = []; S.reconnects = 0; S.everOpened = false;
   ui(); setStatus('connecting', 'Starting microphone...');
   try{ await startAudio(); }
   catch(e){ showBanner(micErrorText(e), 'error'); teardown('error'); return; }
@@ -737,11 +736,11 @@ function checkOnce(mode, key){
       for (var k in extra) info[k] = extra[k];
       resolve(info);
     }
-    try{ ws = openSocket(mode, key); }
+    try{ ws = openSocket(key); }
     catch(e){ info.ctor = (e.name + ': ' + e.message).split(key).join('[key hidden]'); done = true; resolve(info); return; }
     ws.onopen = function(){
       info.opened = true;
-      var cfg = buildConfig(); if (mode === 'message') cfg.api_key = key;
+      var cfg = buildConfig();
       ws.send(JSON.stringify(cfg));
       ws.send(new Int16Array(4800).buffer); // 0.3 s of silence
       timers.push(setTimeout(function(){ finish({ ok:true }); }, 2500));
@@ -758,7 +757,7 @@ function checkOnce(mode, key){
   });
 }
 function describeAttempt(a){
-  var label = a.mode === 'protocol' ? 'Method 1 (key in the connection)' : 'Method 2 (key in first message)';
+  var label = 'Method 1 (key in the connection)';
   if (a.ok) return label + ': accepted by Soniox after ' + a.ms + ' ms.';
   if (a.ctor) return label + ': the browser refused to start it (' + a.ctor + ').';
   if (a.msg) return label + ': Soniox replied ' + a.msg.error_code + ' ' + (a.msg.error_type || '') + ': ' + (a.msg.error_message || '');
@@ -779,7 +778,6 @@ async function checkConnection(){
   if (!key){ el.checkResult.textContent = 'Paste your API key first.'; return; }
   el.check.disabled = true; el.checkResult.textContent = 'Checking...';
   var a = await checkOnce('protocol', key), b = null;
-  if (!a.ok && !a.msg) b = await checkOnce('message', key);
   var good = a.ok ? a : (b && b.ok ? b : null);
   var serverMsg = (a.msg || (b && b.msg)) || null;
   var lines = [describeAttempt(a)];
@@ -789,8 +787,7 @@ async function checkConnection(){
   lines.push('Page: ' + location.protocol + '//, online=' + navigator.onLine + ', ' + (isIOS() ? 'iPad/iPhone' : 'computer') + ', ' + navigator.userAgent.slice(0, 60));
   el.check.disabled = false;
   if (good){
-    S.authMode = good.mode; store.set('authMode', good.mode);
-    el.checkResult.textContent = 'Connected. Soniox accepted the key (' + (good.mode === 'protocol' ? 'method 1' : 'method 2') + ').';
+    el.checkResult.textContent = 'Connected. Soniox accepted the key (method 1).';
   } else if (serverMsg){
     el.checkResult.textContent = explain(serverMsg.error_code, serverMsg.error_type, serverMsg.error_message);
   } else if (reach === false){
